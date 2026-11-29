@@ -185,6 +185,50 @@ impl<T> Producer<'_, T> {
         ring.tail.0.store(tail.wrapping_add(1), Ordering::Release);
         Ok(())
     }
+
+    /// Number of free slots.
+    #[inline]
+    pub fn free(&self) -> usize {
+        let ring = unsafe { &*self.ring };
+        let tail = ring.tail.0.load(Ordering::Relaxed);
+        let head = ring.head.0.load(Ordering::Acquire);
+        (self.mask + 1) - tail.wrapping_sub(head)
+    }
+
+    /// Copies as many values as fit and returns how many were taken.
+    ///
+    /// A partial copy is expected, not an error: the capacity is fixed and the
+    /// caller keeps the tail of `values` for the next call. `T: Copy` is required
+    /// because the source slice stays owned by the caller.
+    pub fn push_slice(&self, values: &[T]) -> usize
+    where
+        T: Copy,
+    {
+        // SAFETY: the `Ring` outlives this half, see `split`.
+        let ring = unsafe { &*self.ring };
+        let tail = ring.tail.0.load(Ordering::Relaxed);
+        let head = ring.head.0.load(Ordering::Acquire);
+        let free = (self.mask + 1) - tail.wrapping_sub(head);
+        let count = values.len().min(free);
+        if count == 0 {
+            return 0;
+        }
+        let first = count.min((self.mask + 1) - (tail & self.mask));
+        // SAFETY: `count <= free` slots starting at `tail` are unwritten and owned
+        // by this half; `first` stops at the array end so both copies stay in
+        // bounds. The source is a distinct live slice.
+        unsafe {
+            let dst = (*(ring.slots.get_unchecked(tail & self.mask))).get() as *mut T;
+            ptr::copy_nonoverlapping(values.as_ptr(), dst, first);
+            let rest = count - first;
+            if rest > 0 {
+                let dst = (*(ring.slots.get_unchecked(0))).get() as *mut T;
+                ptr::copy_nonoverlapping(values.as_ptr().add(first), dst, rest);
+            }
+        }
+        ring.tail.0.store(tail.wrapping_add(count), Ordering::Release);
+        count
+    }
 }
 
 /// The read half.
@@ -213,6 +257,48 @@ impl<T> Consumer<'_, T> {
         let value = unsafe { ptr::read((*(ring.slots.get_unchecked(head & self.mask))).get() as *mut T) };
         ring.head.0.store(head.wrapping_add(1), Ordering::Release);
         Some(value)
+    }
+
+    /// Number of queued elements.
+    #[inline]
+    pub fn available(&self) -> usize {
+        let ring = unsafe { &*self.ring };
+        let head = ring.head.0.load(Ordering::Relaxed);
+        let tail = ring.tail.0.load(Ordering::Acquire);
+        tail.wrapping_sub(head)
+    }
+
+    /// Copies out as many values as fit and returns how many were copied.
+    ///
+    /// Stops at `out.len()` or the fill level, whichever is smaller. `T: Copy`
+    /// because the queued slots are bit-copied and then handed back as free.
+    pub fn pop_slice(&self, out: &mut [T]) -> usize
+    where
+        T: Copy,
+    {
+        // SAFETY: the `Ring` outlives this half, see `split`.
+        let ring = unsafe { &*self.ring };
+        let head = ring.head.0.load(Ordering::Relaxed);
+        let tail = ring.tail.0.load(Ordering::Acquire);
+        let count = out.len().min(tail.wrapping_sub(head));
+        if count == 0 {
+            return 0;
+        }
+        let first = count.min((self.mask + 1) - (head & self.mask));
+        // SAFETY: `count` slots from `head` were published by the producer and
+        // are owned by this half; `first` stops at the array end. `out` cannot
+        // alias the slots.
+        unsafe {
+            let src = (*(ring.slots.get_unchecked(head & self.mask))).get() as *const T;
+            ptr::copy_nonoverlapping(src, out.as_mut_ptr(), first);
+            let rest = count - first;
+            if rest > 0 {
+                let src = (*(ring.slots.get_unchecked(0))).get() as *const T;
+                ptr::copy_nonoverlapping(src, out.as_mut_ptr().add(first), rest);
+            }
+        }
+        ring.head.0.store(head.wrapping_add(count), Ordering::Release);
+        count
     }
 }
 
