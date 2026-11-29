@@ -75,12 +75,23 @@ std::thread::scope(|scope| {
 Single-threaded use is also available through `Ring::push` and `Ring::pop` while
 no halves are alive.
 
+Bulk transfers amortize the two atomic stores per batch:
+
+```rust
+let sent = producer.push_slice(&batch); // may be less than batch.len()
+let taken = consumer.pop_slice(&mut buf); // may be less than buf.len()
+```
+
+Both return the number of elements moved. A short count means the other side is
+behind, which is normal flow control; resubmit the remainder.
+
 ## Layout
 
 ```
 src/lib.rs            crate docs, invariants, failure modes, re-exports
 src/ring.rs           Ring, split, Producer, Consumer, drop logic, tests
 src/padded.rs         cache-line padded atomic wrapper
+tests/batch.rs        batch API, wrap-around and clamping cases
 examples/throughput.rs throughput probe
 ```
 

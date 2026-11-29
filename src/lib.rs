@@ -20,6 +20,8 @@
 //!
 //! * A full ring does not block and does not grow: [`Producer::push`] returns the
 //!   value back. Backpressure is the caller's policy.
+//! * Batch calls copy only what fits and return the count. A short count is the
+//!   same backpressure signal in bulk form, not an error.
 //! * Two producers or two consumers on the same `Ring` are not detected at
 //!   runtime; they corrupt the counters. Use [`Ring::split`] to get that right
 //!   by construction.
