@@ -1,0 +1,14 @@
+[package]
+name = "tiny-ringbuf"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.70"
+description = "Lock-free single-producer single-consumer ring buffer with a fixed capacity"
+license = "MIT"
+keywords = ["ring-buffer", "spsc", "lock-free", "no-std-ish"]
+categories = ["data-structures", "concurrency"]
+
+[dependencies]
+
+[profile.release]
+debug = true
